@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Room Scan</title>
+<style>
+:root{--bg:#e6ecf0;--fg:#14212a;--card:rgba(255,255,255,.9);--ac:#0f7b8a;--on:#fff;--mu:#5d6d78;--ln:#b9c6ce;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0f171c;--fg:#e4edf1;--card:rgba(24,36,43,.9);--ac:#4fc3d4;--on:#06222a;--mu:#93a6b0;--ln:#2c404a;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0f171c;--fg:#e4edf1;--card:rgba(24,36,43,.9);--ac:#4fc3d4;--on:#06222a;--mu:#93a6b0;--ln:#2c404a;color-scheme:dark}
+html{height:100%;scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:15px/1.45 "Avenir Next","Segoe UI",system-ui,sans-serif;overflow:hidden}
+#c{position:fixed;inset:0;width:100%;height:100%;touch-action:none}
+.card{position:fixed;background:var(--card);backdrop-filter:blur(10px);border:1px solid var(--ln);border-radius:12px;padding:12px 14px}
+#top{left:12px;top:calc(12px + env(safe-area-inset-top,0px));width:min(300px,calc(100% - 24px))}
+#bar{left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom,0px));display:flex;gap:6px 16px;flex-wrap:wrap;align-items:center}
+#bar label{display:flex;gap:6px;align-items:center;font-size:13px;color:var(--mu)}
+#bar input{width:90px}
+.mu{color:var(--mu);font-size:13px}
+button{font:inherit;border:1px solid transparent;border-radius:8px;padding:9px 14px;background:var(--ac);color:var(--on);cursor:pointer;margin:8px 8px 0 0}
+button.g{background:transparent;color:var(--fg);border-color:var(--ln)}
+#bar button{margin:0}
+#qr{background:#fff;padding:8px;width:200px;height:200px;border-radius:8px;margin:10px 0 6px}
+#cam{position:fixed;inset:0;background:#000;display:none;z-index:5}
+#cam video{width:100%;height:100%;object-fit:cover}
+#hud{left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom,0px));display:flex;gap:14px;align-items:center}
+#map{border-radius:6px;background:rgba(0,0,0,.35)}
+[hidden]{display:none!important}
+</style></head><body>
+<canvas id="c"></canvas>
+<div id="top" class="card">
+ <b>Room Scan</b>
+ <div id="st" class="mu">Starting…</div>
+ <div id="qrbox"><div id="qr"></div><div class="mu">Scan with your phone. Code: <b id="cd"></b></div></div>
+ <button id="go" hidden>Start scan</button><button id="ec" class="g">Enter code</button>
+</div>
+<div id="bar" class="card">
+ <label>Width <input id="w" type="range" min="2" max="12" step=".1" value="4"></label>
+ <label>Depth <input id="d" type="range" min="2" max="12" step=".1" value="4"></label>
+ <label>Height <input id="h" type="range" min="2" max="5" step=".1" value="2.6"></label>
+ <button id="tg" class="g">Inside view</button><button id="rst" class="g">Clear</button>
+</div>
+<div id="cam"><video id="v" playsinline muted></video>
+ <div id="hud" class="card"><canvas id="map" width="144" height="72"></canvas><div><b id="cnt">0</b> photos<div class="mu">Turn slowly. Fill the map, floor and ceiling too.</div></div><button id="dn">Done</button></div></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script>
+const $=s=>document.querySelector(s),st=t=>$('#st').textContent=t;
+const CODE='abcdefghjkmnpqrstuvwxyz23456789';
+const hc=(location.hash.match(/^#join-([a-z0-9]+)$/)||[])[1];
+const phone=!!hc, code=hc||[...crypto.getRandomValues(new Uint8Array(6))].map(b=>CODE[b%31]).join('');
+const R=new THREE.WebGLRenderer({canvas:$('#c'),antialias:true,alpha:true});
+R.outputEncoding=THREE.sRGBEncoding;R.setPixelRatio(Math.min(devicePixelRatio,2));
+const S=new THREE.Scene(),cam=new THREE.PerspectiveCamera(60,1,.05,100);
+const EH=1.4,dims={w:4,d:4,h:2.6},tiles=[],N=10,VF=63*Math.PI/180;
+let yaw=.6,pit=.5,dist=7,inside=false;
+const edges=new THREE.LineSegments(new THREE.BufferGeometry(),new THREE.LineBasicMaterial({color:0x7a8c96}));S.add(edges);
+function rs(){R.setSize(innerWidth,innerHeight);cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix()}
+addEventListener('resize',rs);rs();
+function hit(x,a,b){return x>1e-6?a/x:x<-1e-6?-b/x:1e9}
+function place(t){const p=t.g.attributes.position;t.dirs.forEach((v,i)=>{const s=Math.min(hit(v.x,dims.w/2,dims.w/2),hit(v.y,dims.h-EH,EH),hit(v.z,dims.d/2,dims.d/2));p.setXYZ(i,v.x*s,v.y*s,v.z*s)});p.needsUpdate=true}
+function layout(){const b=new THREE.BoxGeometry(dims.w,dims.h,dims.d);b.translate(0,dims.h/2-EH,0);edges.geometry.dispose();edges.geometry=new THREE.EdgesGeometry(b);tiles.forEach(place)}
+layout();
+function feather(x,w,h){x.globalCompositeOperation='destination-out';const f=Math.round(w*.14);
+ [[0,0,f,0,0,0,f,h],[w,0,w-f,0,w-f,0,f,h],[0,0,0,f,0,0,w,f],[0,h,0,h-f,0,h-f,w,f]].forEach(a=>{const g=x.createLinearGradient(a[0],a[1],a[2],a[3]);g.addColorStop(0,'rgba(0,0,0,1)');g.addColorStop(1,'rgba(0,0,0,0)');x.fillStyle=g;x.fillRect(a[4],a[5],a[6],a[7])})}
+function addTile(q,url){const im=new Image();im.onload=()=>{
+ const c=document.createElement('canvas'),w=c.width=im.width,h=c.height=im.height,x=c.getContext('2d');x.drawImage(im,0,0);feather(x,w,h);
+ const tex=new THREE.CanvasTexture(c);tex.encoding=THREE.sRGBEncoding;
+ const big=Math.tan(VF/2),tv=h>=w?big:big*h/w,th=h>=w?big*w/h:big,qq=new THREE.Quaternion(...q),dirs=[],uv=[],idx=[];
+ for(let j=0;j<=N;j++)for(let i=0;i<=N;i++){const u=i/N,v=1-j/N;dirs.push(new THREE.Vector3((u*2-1)*th,(v*2-1)*tv,-1).normalize().applyQuaternion(qq));uv.push(u,v)}
+ for(let j=0;j<N;j++)for(let i=0;i<N;i++){const a=j*(N+1)+i,b=a+1,c2=a+N+1,d=c2+1;idx.push(a,c2,d,a,d,b)}
+ const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.BufferAttribute(new Float32Array(dirs.length*3),3));g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));g.setIndex(idx);
+ const m=new THREE.Mesh(g,new THREE.MeshBasicMaterial({map:tex,transparent:true,depthTest:false,depthWrite:false}));
+ m.renderOrder=tiles.length;m.frustumCulled=false;S.add(m);const t={g,dirs,m,tex};tiles.push(t);place(t);
+ if(!phone)st(tiles.length+' photos received')};im.src=url}
+// viewer controls
+const cv=$('#c');let drag=null;
+cv.onpointerdown=e=>{drag=[e.clientX,e.clientY];cv.setPointerCapture(e.pointerId)};
+cv.onpointermove=e=>{if(!drag)return;const dx=e.clientX-drag[0],dy=e.clientY-drag[1];drag=[e.clientX,e.clientY];yaw+=(inside?1:-1)*dx*.006;pit=Math.max(-1.45,Math.min(1.45,pit+dy*.006))};
+cv.onpointerup=()=>drag=null;
+cv.onwheel=e=>{dist=Math.max(1,Math.min(30,dist*(1+e.deltaY*.001)));e.preventDefault()};
+['w','d','h'].forEach(k=>$('#'+k).oninput=e=>{dims[k]=+e.target.value;layout()});
+$('#tg').onclick=()=>{inside=!inside;yaw=inside?0:.6;pit=inside?0:.5;$('#tg').textContent=inside?'Dollhouse view':'Inside view'};
+$('#rst').onclick=()=>{tiles.splice(0).forEach(t=>{S.remove(t.m);t.g.dispose();t.tex.dispose()});done.length=0;cnt()};
+(function L(){requestAnimationFrame(L);const ty=dims.h/2-EH;
+ if(inside){cam.position.set(0,0,0);cam.rotation.set(pit,yaw,0,'YXZ')}
+ else{const c=Math.cos(pit);cam.position.set(dist*Math.sin(yaw)*c,ty+dist*Math.sin(pit),dist*Math.cos(yaw)*c);cam.lookAt(0,ty,0)}
+ R.render(S,cam)})();
+// link phone <-> PC over WebRTC, signalled through the artifact room
+const ICE={iceServers:[{urls:'stun:stun.l.google.com:19302'}]};let pc,ch;const buf={};
+const gather=p=>new Promise(r=>{if(p.iceGatheringState==='complete')return r();const t=setTimeout(r,2500);p.addEventListener('icegatheringstatechange',()=>{if(p.iceGatheringState==='complete'){clearTimeout(t);r()}})});
+const slim=s=>s.split('\r\n').filter(l=>!(l.startsWith('a=candidate')&&(/ tcp /i.test(l)||/ \S*:\S* \d+ typ /.test(l)))).join('\r\n');
+function wire(){ch.onopen=()=>{st(phone?'Connected to your computer':'Phone connected. Start the scan on your phone.');if(!phone)$('#qrbox').hidden=true};
+ ch.onmessage=e=>{const m=JSON.parse(e.data),b=buf[m.id]||(buf[m.id]={a:[],n:m.n,c:0,q:m.q});b.a[m.i]=m.d;if(++b.c===b.n){addTile(b.q,b.a.join(''));delete buf[m.id]}}}
+async function link(){
+ const rm=window.claude&&await claude.use('room').catch(()=>null);
+ if(!rm){st(phone?'No live link to a computer. Scanning here still works.':'Live link unavailable. Open this page while signed in to Claude.');return}
+ let r;try{r=await rm.join('rs-'+code)}catch(e){st('Could not open the link channel.');return}
+ if(!phone){
+  pc=new RTCPeerConnection(ICE);ch=pc.createDataChannel('f');wire();
+  await pc.setLocalDescription(await pc.createOffer());await gather(pc);
+  const off=slim(pc.localDescription.sdp),send=()=>pc.signalingState==='have-local-offer'&&r.emit('sig',{t:'offer',sdp:off});
+  r.on('sig',m=>{const d=m.data||{};if(m.isMe)return;if(d.t==='hi')send();if(d.t==='answer'&&pc.signalingState==='have-local-offer')pc.setRemoteDescription({type:'answer',sdp:d.sdp}).catch(()=>{})});
+  send();setInterval(send,3000);st('Waiting for your phone…');
+ }else{
+  r.on('sig',async m=>{const d=m.data||{};if(m.isMe||d.t!=='offer'||pc)return;
+   pc=new RTCPeerConnection(ICE);pc.ondatachannel=e=>{ch=e.channel;wire();if(ch.readyState==='open')ch.onopen()};
+   await pc.setRemoteDescription({type:'offer',sdp:d.sdp});await pc.setLocalDescription(await pc.createAnswer());await gather(pc);
+   r.emit('sig',{t:'answer',sdp:slim(pc.localDescription.sdp)})});
+  const hi=()=>{if(!(ch&&ch.readyState==='open'))r.emit('sig',{t:'hi'})};hi();setInterval(hi,3000);st('Looking for your computer…');
+ }}
+// phone scanning
+const done=[],Z=new THREE.Euler(),Q1=new THREE.Quaternion(-Math.SQRT1_2,0,0,Math.SQRT1_2),COS=Math.cos(17*Math.PI/180);
+const mp=$('#map').getContext('2d');let ori=null,timer=null,stream=null;
+const oq=e=>{const r=Math.PI/180;Z.set(e.beta*r,e.alpha*r,-e.gamma*r,'YXZ');return new THREE.Quaternion().setFromEuler(Z).multiply(Q1)};
+function cnt(){$('#cnt').textContent=done.length;mp.clearRect(0,0,144,72);done.forEach(f=>{const c=Math.floor((Math.atan2(f.x,-f.z)+Math.PI)/(2*Math.PI)*24)%24,r=Math.min(11,Math.floor((Math.PI/2-Math.asin(f.y))/Math.PI*12));mp.fillStyle='#4fc3d4';mp.fillRect(c*6,r*6,5,5)})}
+function snap(){
+ const v=$('#v');if(!ori||v.videoWidth<2||(screen.orientation&&screen.orientation.angle)||done.length>=260)return;
+ const q=oq(ori),f=new THREE.Vector3(0,0,-1).applyQuaternion(q);
+ if(done.some(p=>p.dot(f)>COS)||(ch&&ch.readyState==='open'&&ch.bufferedAmount>2e6))return;
+ done.push(f);const W=240,H=Math.round(W*v.videoHeight/v.videoWidth),c=document.createElement('canvas');c.width=W;c.height=H;c.getContext('2d').drawImage(v,0,0,W,H);
+ const url=c.toDataURL('image/jpeg',.62),qa=q.toArray().map(x=>+x.toFixed(4));addTile(qa,url);cnt();
+ if(ch&&ch.readyState==='open'){const id=Math.random().toString(36).slice(2,8),n=Math.ceil(url.length/12000);for(let i=0;i<n;i++)ch.send(JSON.stringify({id,i,n,q:qa,d:url.slice(i*12000,(i+1)*12000)}))}}
+async function scan(){
+ try{
+  if(window.DeviceOrientationEvent&&DeviceOrientationEvent.requestPermission&&await DeviceOrientationEvent.requestPermission()!=='granted')return st('Motion access was denied. Allow it in browser settings.');
+  stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:960}},audio:false});
+ }catch(e){return st('Camera or motion access is blocked. Allow both and try again.')}
+ const v=$('#v');v.srcObject=stream;await v.play();$('#cam').style.display='block';
+ addEventListener('deviceorientation',e=>{if(e.alpha!=null)ori=e});timer=setInterval(snap,250)}
+$('#go').onclick=scan;
+$('#dn').onclick=()=>{clearInterval(timer);stream&&stream.getTracks().forEach(t=>t.stop());$('#cam').style.display='none';st(done.length+' photos captured. Drag to look around.')};
+$('#ec').onclick=()=>{const c=(prompt('Code shown on your computer')||'').toLowerCase().replace(/[^a-z0-9]/g,'');if(c){location.hash='join-'+c;location.reload()}};
+// start
+if(phone){$('#qrbox').hidden=true;$('#go').hidden=false;$('#ec').hidden=true;st('Stand in the middle of the room and hold the phone upright.')}
+else{const url=location.href.split('#')[0]+'#join-'+code;new QRCode($('#qr'),{text:url,width:184,height:184});$('#cd').textContent=code}
+link();
+</script></body></html>
