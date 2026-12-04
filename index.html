@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Animator</title>
+<style>
+:root{--bg:#14161b;--p:#1d2027;--b:#2d313b;--t:#e6e8ee;--a:#6aa0ff}
+*{box-sizing:border-box}html,body{margin:0;height:100%;background:var(--bg);color:var(--t);font:13px system-ui,sans-serif}
+#app{display:grid;grid-template-columns:290px 1fr;height:100%}
+aside{background:var(--p);border-right:1px solid var(--b);padding:12px;overflow:auto}
+h3{margin:14px 0 6px;font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:#8b91a0}h3:first-child{margin-top:0}
+button,select,input[type=file]{background:#272b35;color:var(--t);border:1px solid var(--b);border-radius:6px;padding:6px 9px;margin:2px 2px 2px 0;font:inherit;max-width:100%}
+button{cursor:pointer}button:hover{border-color:var(--a)}
+label{display:flex;align-items:center;gap:6px;margin:3px 0}label input{flex:1}
+#main{display:flex;flex-direction:column;min-width:0}#view{flex:1;min-height:0}#view canvas{display:block}
+#bar{display:flex;align-items:center;gap:10px;padding:10px 14px;background:var(--p);border-top:1px solid var(--b)}#tl{flex:1}
+video{width:100%;border-radius:6px;margin-top:6px;background:#000}#qrbox{background:#fff;display:inline-block;padding:6px;border-radius:6px;margin-top:6px}#qrbox:empty{display:none}
+#msg{color:var(--a);min-height:1.2em}small{word-break:break-all;color:#8b91a0;display:block}
+.ph{padding:24px;max-width:420px;margin:auto}
+@media(max-width:700px){#app{grid-template-columns:1fr;grid-template-rows:auto 1fr}aside{max-height:45vh}}
+</style></head><body>
+<div id="app">
+<aside>
+<h3>Character</h3>
+<input type="file" id="glb" accept=".glb,.gltf"><button id="defc">Default rig</button>
+<h3>Hand animate</h3>
+<select id="bsel"></select>
+<label>X<input type="range" id="rx" min="-180" max="180" value="0"></label>
+<label>Y<input type="range" id="ry" min="-180" max="180" value="0"></label>
+<label>Z<input type="range" id="rz" min="-180" max="180" value="0"></label>
+<button id="addk">Set keyframe</button><button id="delk">Delete keyframe</button><button id="rst">Reset pose</button>
+<h3>Motion capture</h3>
+<small>Upload an existing video, or record a new one:</small>
+<input type="file" id="vf" accept="video/*"><button id="rec">● Record with webcam</button>
+<button id="qr">📱 Record with phone (QR)</button>
+<div id="qrbox"></div><small id="url"></small>
+<video id="vid" muted playsinline></video>
+<h3>Project</h3>
+<button id="sv">Save JSON</button><input type="file" id="ld" accept=".json">
+<p id="msg"></p>
+</aside>
+<div id="main"><div id="view"></div>
+<div id="bar"><button id="play">▶</button><input type="range" id="tl" min="0" max="3" step="0.001" value="0"><span id="tt"></span></div></div>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose@0.5.1675469404/pose.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const PH=new URLSearchParams(location.search).get('phone');
+PH?phoneMode():app();
+
+/* ---------- Phone page: record/pick a video and send it to the PC ---------- */
+function phoneMode(){
+  document.body.innerHTML='<div class="ph"><h2>Send a video</h2><p id="st">Connecting…</p><p><button id="rec">🎥 Record new video</button> <button id="pick">📁 Choose existing</button></p><input type="file" id="f1" accept="video/*" capture="user" hidden><input type="file" id="f2" accept="video/*" hidden><p id="fn"></p><p><button id="s" disabled>Send to computer</button></p><small>Tip: keep clips short (5–20s), full body in frame.</small></div>';
+  let conn;const peer=new Peer();
+  peer.on('open',()=>{conn=peer.connect(PH,{reliable:true});conn.on('open',()=>{$('st').textContent='Connected. Record or pick a video, then send.';$('s').disabled=false})});
+  peer.on('error',e=>$('st').textContent='Connection error: '+e.type);
+  let file;$('rec').onclick=()=>$('f1').click();$('pick').onclick=()=>$('f2').click();
+  [$('f1'),$('f2')].forEach(i=>i.onchange=()=>{file=i.files[0];$('fn').textContent=file?file.name:''});
+  $('s').onclick=async()=>{const f=file;if(!f)return $('st').textContent='Record or pick a video first.';
+    $('st').textContent='Sending…';conn.send({name:f.name,type:f.type,buf:await f.arrayBuffer()});$('st').textContent='Sent! Check your computer.'};
+}
+
+/* ---------- Main app ---------- */
+function app(){
+const msg=t=>$('msg').textContent=t, D=Math.PI/180;
+const view=$('view'),scene=new THREE.Scene();scene.background=new THREE.Color(0x14161b);
+const cam=new THREE.PerspectiveCamera(45,1,.1,100);cam.position.set(0,1.4,4);
+const ren=new THREE.WebGLRenderer({antialias:true});ren.setPixelRatio(devicePixelRatio);view.appendChild(ren.domElement);
+const orbit=new THREE.OrbitControls(cam,ren.domElement);orbit.target.set(0,1,0);
+scene.add(new THREE.HemisphereLight(0xffffff,0x334,.9));const dl=new THREE.DirectionalLight(0xffffff,.8);dl.position.set(3,5,4);scene.add(dl);
+scene.add(new THREE.GridHelper(10,20,0x444a58,0x2a2e38));
+function resize(){const w=view.clientWidth,h=view.clientHeight;ren.setSize(w,h);cam.aspect=w/h;cam.updateProjectionMatrix()}
+addEventListener('resize',resize);resize();
+
+let root,helper,boneList=[],restQ=[],chain=[],keys=[],t=0,playing=false,tracking=false,pose,lm;
+const Q2=new THREE.Quaternion();
+
+function defaultRig(){
+  const g=new THREE.Group(),mat=new THREE.MeshStandardMaterial({color:0x6aa0ff,roughness:.5});
+  const add=(name,par,pos,dir,len,r)=>{const b=new THREE.Bone();b.name=name;b.position.set(...pos);par.add(b);
+    if(len){const d=new THREE.Vector3(...dir).normalize();const m=new THREE.Mesh(new THREE.CylinderGeometry(r,r,len,12),mat);
+      m.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),d);m.position.copy(d).multiplyScalar(len/2);b.add(m)}return b};
+  const U=[0,1,0],Dn=[0,-1,0];
+  const hips=add('Hips',g,[0,1,0],U,0,0);hips.add(new THREE.Mesh(new THREE.BoxGeometry(.32,.16,.18),mat));
+  const sp=add('Spine',hips,[0,.08,0],U,.4,.14),nk=add('Neck',sp,[0,.4,0],U,.08,.05),hd=add('Head',nk,[0,.08,0],U,.2,.1);
+  const nose=new THREE.Mesh(new THREE.BoxGeometry(.04,.04,.06),new THREE.MeshStandardMaterial({color:0xffb86a}));nose.position.set(0,.1,.1);hd.add(nose);
+  for(const [s,x] of [['Left',1],['Right',-1]]){
+    const X=[x,0,0];
+    const a=add(s+'Arm',sp,[x*.17,.34,0],X,.3,.045),f=add(s+'ForeArm',a,[x*.3,0,0],X,.27,.04);add(s+'Hand',f,[x*.27,0,0],X,.1,.035);
+    const u=add(s+'UpLeg',hips,[x*.1,-.05,0],Dn,.45,.06),l=add(s+'Leg',u,[0,-.45,0],Dn,.45,.05);add(s+'Foot',l,[0,-.45,0],[0,0,1],.18,.04);
+  }
+  return g;
+}
+
+function setRoot(o){
+  if(root)scene.remove(root);if(helper)scene.remove(helper);
+  root=o;scene.add(root);root.updateMatrixWorld(true);
+  boneList=[];root.traverse(b=>b.isBone&&boneList.push(b));
+  if(!boneList.length){msg('That model has no skeleton (bones). Use a rigged .glb.');}
+  restQ=boneList.map(b=>b.quaternion.toArray());
+  helper=new THREE.SkeletonHelper(root);helper.material.linewidth=2;scene.add(helper);
+  $('bsel').innerHTML=boneList.map((b,i)=>`<option value="${i}">${b.name}</option>`).join('');
+  keys=[];t=0;buildChain();refresh();syncSl();
+  msg(boneList.length+' bones, '+chain.length+' tracked limbs.');
+}
+
+function buildChain(){
+  const nm=b=>b.name.toLowerCase().replace(/mixamorig[:_]?|[:_.\s-]/g,'');
+  const side=b=>{const r=b.name;
+    if(/left/i.test(r)||/[_.:\- ]l(?![a-z])/i.test(r)||/[a-z]L$/.test(r))return 'l';
+    if(/right/i.test(r)||/[_.:\- ]r(?![a-z])/i.test(r)||/[a-z]R$/.test(r))return 'r';};
+  const f=(re,s)=>boneList.find(b=>re.test(nm(b))&&(!s||side(b)==s));
+  chain=[];const mid=(v,a,b)=>v(a).add(v(b)).multiplyScalar(.5);
+  const sp=boneList.filter(b=>/spine|chest/.test(nm(b))).pop(),ch=f(/neck/)||f(/^head$/);
+  if(sp&&ch)chain.push({b:sp,c:ch,d:v=>mid(v,11,12).sub(mid(v,23,24))});
+  for(const [s,I] of [['l',[11,13,15,23,25,27]],['r',[12,14,16,24,26,28]]]){
+    const arm=f(/^(?!.*(fore|lower|hand)).*arm/,s),fa=f(/forearm|lowerarm/,s),hand=f(/hand$/,s),
+      ul=f(/upleg|thigh|upperleg/,s),lg=f(/^(?!.*up).*(leg|calf|shin)/,s),ft=f(/foot$/,s);
+    const L=(b,c,x,y)=>b&&c&&chain.push({b,c,d:v=>v(y).sub(v(x))});
+    L(arm,fa,I[0],I[1]);L(fa,hand,I[1],I[2]);L(ul,lg,I[3],I[4]);L(lg,ft,I[4],I[5]);
+  }
+}
+
+/* Retarget MediaPipe world landmarks: aim each bone at its child along the tracked limb direction */
+function applyPose(wl){
+  const v=i=>new THREE.Vector3(wl[i].x,-wl[i].y,-wl[i].z);
+  for(const c of chain){
+    root.updateMatrixWorld(true);
+    const d=c.d(v).normalize();
+    const bp=new THREE.Vector3().setFromMatrixPosition(c.b.matrixWorld),cp=new THREE.Vector3().setFromMatrixPosition(c.c.matrixWorld);
+    const q=new THREE.Quaternion().setFromUnitVectors(cp.sub(bp).normalize(),d);
+    const wq=c.b.getWorldQuaternion(new THREE.Quaternion()),pq=c.b.parent.getWorldQuaternion(new THREE.Quaternion());
+    c.b.quaternion.copy(pq.invert().multiply(q.multiply(wq)));
+  }
+}
+
+/* ---- keyframes ---- */
+const snap=()=>boneList.map(b=>b.quaternion.toArray()),load=q=>boneList.forEach((b,i)=>b.quaternion.fromArray(q[i]));
+const end=()=>keys.length?keys[keys.length-1].t:0,span=()=>Math.max(end(),3);
+function poseAt(tm){const n=keys.length;if(!n)return;
+  if(tm<=keys[0].t||n==1)return load(keys[0].q);
+  if(tm>=keys[n-1].t)return load(keys[n-1].q);
+  let k=0;while(keys[k+1].t<=tm)k++;
+  const a=keys[k],b=keys[k+1],f=(tm-a.t)/(b.t-a.t);
+  boneList.forEach((bn,i)=>bn.quaternion.fromArray(a.q[i]).slerp(Q2.fromArray(b.q[i]),f));}
+function refresh(){$('tl').max=span();$('tl').value=t;$('tt').textContent=t.toFixed(2)+'s · '+keys.length+' keys'}
+const cur=()=>boneList[+$('bsel').value];
+function syncSl(){const b=cur();if(!b)return;const e=new THREE.Euler().setFromQuaternion(b.quaternion);
+  $('rx').value=e.x/D;$('ry').value=e.y/D;$('rz').value=e.z/D}
+['rx','ry','rz'].forEach(id=>$(id).oninput=()=>{const b=cur();if(b)b.quaternion.setFromEuler(new THREE.Euler($('rx').value*D,$('ry').value*D,$('rz').value*D))});
+$('bsel').onchange=syncSl;
+$('addk').onclick=()=>{const k={t,q:snap()},i=keys.findIndex(x=>Math.abs(x.t-t)<.001);
+  i>=0?keys[i]=k:(keys.push(k),keys.sort((a,b)=>a.t-b.t));refresh()};
+$('delk').onclick=()=>{if(!keys.length)return;let bi=0;keys.forEach((k,i)=>{if(Math.abs(k.t-t)<Math.abs(keys[bi].t-t))bi=i});keys.splice(bi,1);refresh()};
+$('rst').onclick=()=>{load(restQ);syncSl()};
+$('tl').oninput=e=>{t=+e.target.value;poseAt(t);syncSl();refresh()};
+$('play').onclick=()=>{playing=!playing;$('play').textContent=playing?'⏸':'▶'};
+
+/* ---- character upload ---- */
+$('defc').onclick=()=>setRoot(defaultRig());
+$('glb').onchange=e=>{const f=e.target.files[0];if(!f)return;const url=URL.createObjectURL(f);
+  new THREE.GLTFLoader().load(url,g=>{const o=g.scene;
+    let box=new THREE.Box3().setFromObject(o);o.scale.setScalar(1.8/(box.max.y-box.min.y));o.updateMatrixWorld(true);
+    box=new THREE.Box3().setFromObject(o);o.position.set(-(box.min.x+box.max.x)/2,-box.min.y,-(box.min.z+box.max.z)/2);
+    setRoot(o)},undefined,()=>msg('Could not load that file. Use a self-contained .glb.'))};
+
+/* ---- motion capture from video ---- */
+const FPS=30;
+async function track(url){
+  if(!root||!chain.length)return msg('Load a rigged character first.');
+  if(tracking)return;
+  if(!pose){pose=new Pose({locateFile:f=>'https://cdn.jsdelivr.net/npm/@mediapipe/pose@0.5.1675469404/'+f});
+    pose.setOptions({modelComplexity:2,smoothLandmarks:true,minDetectionConfidence:.5,minTrackingConfidence:.5});
+    pose.onResults(r=>{lm=r.poseWorldLandmarks})}
+  const vid=$('vid');load(restQ);keys=[];t=0;playing=false;$('play').textContent='▶';tracking=true;
+  const seek=tm=>new Promise(r=>{if(Math.abs(vid.currentTime-tm)<1e-4)return r();vid.onseeked=()=>r();vid.currentTime=tm});
+  try{
+    vid.srcObject=null;vid.muted=true;vid.src=url;
+    await new Promise((r,j)=>{vid.onloadedmetadata=r;vid.onerror=()=>j(new Error('Could not read that video'))});
+    if(!isFinite(vid.duration)){await new Promise(r=>{vid.ontimeupdate=r;vid.currentTime=1e101});vid.ontimeupdate=null}
+    const n=Math.floor(vid.duration*FPS);
+    msg('Tracking… (first run downloads the pose model)');
+    for(let i=0;i<=n&&tracking;i++){
+      await seek(Math.min(i/FPS,vid.duration));
+      lm=null;await pose.send({image:vid});
+      if(lm){applyPose(lm);keys.push({t:i/FPS,q:snap()})}
+      if(i%4==0){t=i/FPS;refresh();msg('Tracking '+Math.round(i/n*100)+'%');await new Promise(r=>setTimeout(r))}
+    }
+    smooth();msg('Done: '+keys.length+' frames at '+FPS+' fps. Press play.');
+  }catch(e){msg('Tracking failed: '+e.message)}
+  tracking=false;t=0;refresh();poseAt(0);
+}
+/* zero-lag smoothing: blend each frame with its neighbours (3 passes) */
+function smooth(){const n=keys.length,m=boneList.length;if(n<3)return;
+  const A=new THREE.Quaternion(),B=new THREE.Quaternion(),C=new THREE.Quaternion();
+  for(let p=0;p<3;p++){const src=keys.map(k=>k.q);const out=src.map(q=>q.slice());
+    for(let i=1;i<n-1;i++)for(let j=0;j<m;j++){
+      A.fromArray(src[i-1][j]).slerp(B.fromArray(src[i+1][j]),.5);
+      out[i][j]=C.fromArray(src[i][j]).slerp(A,.6).toArray()}
+    keys.forEach((k,i)=>k.q=out[i])}}
+$('vf').onchange=e=>{const f=e.target.files[0];f&&track(URL.createObjectURL(f))};
+
+/* ---- record with webcam ---- */
+let mr;
+$('rec').onclick=async()=>{
+  if(mr&&mr.state=='recording')return mr.stop();
+  let stream;try{stream=await navigator.mediaDevices.getUserMedia({video:{width:1280,height:720},audio:false})}
+  catch(e){return msg('Camera unavailable (needs https or localhost): '+e.message)}
+  const vid=$('vid'),ch=[];vid.srcObject=stream;vid.muted=true;vid.play();mr=new MediaRecorder(stream);
+  mr.ondataavailable=e=>ch.push(e.data);
+  mr.onstop=()=>{stream.getTracks().forEach(x=>x.stop());$('rec').textContent='● Record with webcam';track(URL.createObjectURL(new Blob(ch,{type:mr.mimeType})))};
+  mr.start();$('rec').textContent='■ Stop & track';msg('Recording… keep your full body in frame.');
+};
+
+/* ---- phone QR ---- */
+let peer;
+$('qr').onclick=()=>{
+  if(location.protocol=='file:')msg('Host this page (e.g. GitHub Pages) so your phone can open the QR link.');
+  if(peer)return;peer=new Peer();
+  peer.on('open',id=>{const u=location.href.split('#')[0].split('?')[0]+'?phone='+id;
+    $('qrbox').innerHTML='';new QRCode($('qrbox'),{text:u,width:170,height:170});$('url').textContent=u;msg('Scan with your phone and record a video.')});
+  peer.on('connection',c=>{msg('Phone connected…');c.on('data',d=>{msg('Received '+(d.name||'video'));
+    track(URL.createObjectURL(new Blob([d.buf],{type:d.type||'video/mp4'})))})});
+  peer.on('error',e=>msg('Peer error: '+e.type));
+};
+
+/* ---- save / load ---- */
+$('sv').onclick=()=>{const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([JSON.stringify({bones:boneList.map(b=>b.name),keys})],{type:'application/json'}));a.download='animation.json';a.click()};
+$('ld').onchange=async e=>{const f=e.target.files[0];if(!f)return;const d=JSON.parse(await f.text());
+  keys=d.keys.map(k=>({t:k.t,q:boneList.map(b=>{const j=d.bones.indexOf(b.name);return j>=0?k.q[j]:b.quaternion.toArray()})}));t=0;poseAt(0);refresh();msg('Loaded '+keys.length+' keys.')};
+
+/* ---- loop ---- */
+let prev=performance.now();
+(function loop(n){requestAnimationFrame(loop);const dt=(n-prev)/1000;prev=n;
+  if(playing&&!tracking&&keys.length){t+=dt;if(t>end())t=0;poseAt(t);refresh()}
+  orbit.update();ren.render(scene,cam)})(prev);
+
+setRoot(defaultRig());
+}
+</script></body></html>
